@@ -1,0 +1,27 @@
+name: Pocket Command Validation
+
+on:
+  push:
+    branches:
+      - pocket-command-presets
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate dashboard patch
+        run: |
+          git apply --check ios/OpenPocketCine/Dashboard.patch
+
+      - name: Apply dashboard patch
+        run: |
+          git apply ios/OpenPocketCine/Dashboard.patch
+          git diff --stat
