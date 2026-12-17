@@ -1,0 +1,136 @@
+--- a/ios/OpenPocketCine/CameraSession.swift
++++ b/ios/OpenPocketCine/CameraSession.swift
+@@ -549,7 +549,7 @@
+ 
+     init(
+         borrowing sharedDecoder: HevcDecoder? = nil, cameraMedia: CameraMedia? = nil,
+-        controlsOnly: Bool = false, heartbeatTiming: DjiAppleHeartbeatTiming? = nil,
++        controlsOnly: Bool = false, dashboardMotion: Bool = false, heartbeatTiming: DjiAppleHeartbeatTiming? = nil,
+         pictureRecoveryTiming: DjiApplePictureRecoveryTiming? = nil,
+         subjectTrackingTiming: DjiAppleTrackingTiming? = nil
+     ) {
+@@ -558,6 +558,11 @@
+         self.subjectTrackingTiming = subjectTrackingTiming ?? .continuous
+         self.cameraMedia = cameraMedia ?? CameraMedia()
+         self.decoder = sharedDecoder ?? HevcDecoder()
++        if sharedDecoder != nil, dashboardMotion {
++            isMultiviewBorrowed = true
++            gimbal.syncPose()
++            return
++        }
+         if sharedDecoder != nil, controlsOnly {
+             isMultiviewBorrowed = true
+             isMultiviewControlsOnly = true
+--- a/ios/OpenPocketCine/MultiviewSession.swift
++++ b/ios/OpenPocketCine/MultiviewSession.swift
+@@ -26,6 +26,15 @@
+         /// The tile's picture stream, named for the multicam engine.
+         var stream: StreamID { member.stream }
+         var liveModel: AppModel?
++        var dashboardMotion: CameraSession?
++        func retireDashboardMotion() {
++            guard let session = dashboardMotion else { return }
++            session.gimbal.endStick(cancelMove: true)
++            session.setZoomStop()
++            pose = session.multiviewPose
++            session.releaseMultiview()
++            dashboardMotion = nil
++        }
+         // A settings editor borrows only the command/status path. It never owns the feed.
+         var controlsModel: AppModel?
+         func retireControls() {
+@@ -42,6 +51,7 @@
+             didSet { if previewDemand != oldValue, liveModel == nil { updateLUT() } }
+         }
+         var driver: DjiAppleDatalink? {
++            willSet { if driver !== newValue { retireDashboardMotion() } }
+             didSet {
+                 liveModel?.session.datalink = nil
+                 retireControls()
+@@ -104,6 +114,7 @@
+         func updateSettings(_ frame: Duml.Frame) {
+             guard let camera else { return }
+             controlsModel?.session.receiveMultiview(frame)
++            dashboardMotion?.receiveMultiview(frame)
+             let previousFlip = latestSettings.selfieFlip
+             CameraStatusDecoder.apply(frame, to: &latestSettings, model: camera.model)
+             decoder.refreshSourceCalibration()
+@@ -259,6 +270,7 @@
+             }
+             decoder.onPresentedFrame = { [weak self] in
+                 self?.liveModel?.session.noteMultiviewFrame()
++                self?.dashboardMotion?.noteMultiviewFrame()
+             }
+             port.tile = self
+         }
+@@ -353,6 +365,7 @@
+ 
+         var previewStarted: Date?
+     }
++    @ObservationIgnored let pocketShots = PocketShotStore()
+     let tiles: [Tile]
+     /// The shared stage (OpenCine's `MultiviewCoordinator`): lifecycle, network, discovery, adds,
+     /// recovery budgets, record plans, editor leases, the journal and close. This session is its
+@@ -564,7 +577,7 @@
+ 
+     /// Close every camera's monitor first, then restore its own access point in parallel.
+     /// A force quit cannot run asynchronous cleanup; unfinished entries remain device-local.
+-    func closeStage() async -> Bool { await coordinator.closeStage() }
++    func closeStage() async -> Bool { stopDashboardMotion(); return await coordinator.closeStage() }
+ 
+     /// Shared by scan completion/cancellation, close and restored cleanup. Its task survives
+     /// caller cancellation and prevents two BLE resets for the same camera.
+@@ -577,6 +590,7 @@
+ 
+ extension MultiviewSession: MultiviewHost {
+     func openLiveView(slot: Int) -> Bool {
++        stopDashboardMotion()
+         let tile = tiles[slot]
+         guard let camera = tile.camera else { return false }
+         let model = AppModel(session: CameraSession(borrowing: tile.decoder), teleprompter: appModel?.teleprompter)
+--- a/ios/OpenPocketCine/MultiviewCameraSettings.swift
++++ b/ios/OpenPocketCine/MultiviewCameraSettings.swift
+@@ -17,6 +17,7 @@
+     /// One editor at a time; changing tabs retires queued SETs before binding the next camera.
+     @discardableResult
+     func openCameraSettings(_ tile: Tile) -> AppModel? {
++        stopDashboardMotion()
+         guard let slot = tiles.firstIndex(where: { $0 === tile }) else { return nil }
+         // The engine's editor lease names this tile's session and control epoch: a replaced
+         // link or camera, a lost authority or the next editor retires it (plan 7.5). Opening it
+--- a/ios/OpenPocketCine/MultiviewTileLink.swift
++++ b/ios/OpenPocketCine/MultiviewTileLink.swift
+@@ -128,6 +128,7 @@
+     }
+ 
+     func close() {
++        retireDashboardMotion()
+         driver?.close()
+         driver = nil
+         controlLinkUp = false
+--- a/ios/OpenPocketCine/MultiviewView.swift
++++ b/ios/OpenPocketCine/MultiviewView.swift
+@@ -62,6 +62,10 @@
+     var body: some View {
+         let session = owner.session(model)
+         MultiviewScreen(coordinator: session.coordinator, host: session, startsSession: startsSession)
++            .safeAreaInset(edge: .trailing, spacing: 0) {
++                PocketCommandDashboard(stage: session, store: session.pocketShots)
++                    .frame(width: 260).background(.regularMaterial)
++            }
+             .environment(\.multiviewReviewPictures, reviewPictures)
+     }
+ }
+@@ -141,6 +145,12 @@
+     @ViewBuilder func liveView(slot: Int, exit: @escaping () -> Void) -> some View {
+         if let model = tiles[slot].liveModel {
+             LiveViewScreen().environment(model)
++                .safeAreaInset(edge: .trailing, spacing: 0) {
++                    if let camera = tiles[slot].camera {
++                        ScrollView { PocketShotPanel(store: pocketShots, cameraID: camera.id, session: model.session).padding(8) }
++                            .frame(width: 260).background(.regularMaterial)
++                    }
++                }
+                 .onAppear {
+                     model.multiviewExit = {
+                         model.shell.close()
