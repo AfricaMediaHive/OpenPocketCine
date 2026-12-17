@@ -1,0 +1,61 @@
+name: Pocket Command 8 iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - pocket-command-presets
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install build tools
+        run: |
+          brew list xcodegen || brew install xcodegen
+
+      - name: Checkout OpenCine
+        run: bash scripts/checkout-opencine.sh
+
+      - name: Apply dashboard patch
+        run: |
+          git apply --check ios/OpenPocketCine/Dashboard.patch
+          git apply ios/OpenPocketCine/Dashboard.patch
+
+      - name: Generate Xcode project
+        run: |
+          cd ios
+          xcodegen generate
+
+      - name: Compile Pocket Command 8
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/OpenPocketCine.xcodeproj \
+            -scheme OpenPocketCine \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Upload unsigned application
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketCommand8-iOS
+          path: build/Build/Products/Debug-iphoneos/*.app
